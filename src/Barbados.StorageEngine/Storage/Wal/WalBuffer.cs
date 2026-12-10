@@ -37,80 +37,80 @@ namespace Barbados.StorageEngine.Storage.Wal
 		}
 
 		/* Concurrency:
-		 *  
+		 *
 		 * WalBuffer assumes several things about transactions:
 		 *  1. Single writer or multiple readers per data structure, as was stated above
 		 *  2. A single transaction cannot be executed concurrently by different threads
 		 *  3. Transaction ids are monotonically increasing positive integers
-		 *  
+		 *
 		 * Having this knowledge greatly simplifies the implementation.
-		 *  
-		 *  
+		 *
+		 *
 		 * Recovery:
-		 * 
+		 *
 		 * Saved pages are buffered in memory.
 		 * When the number of pages exceeds specified treshold, all pages are written to WAL.
-		 * 
+		 *
 		 * On commit, currently buffered pages are written to disk, commit record is appended and changes are persisted.
-		 * If there are no ongoing transactions afterwards, a checkpoint is performed for every committed transaction in 
+		 * If there are no ongoing transactions afterwards, a checkpoint is performed for every committed transaction in
 		 * WAL, after which it is truncated.
-		 * 
+		 *
 		 * On startup a restore operation is performed. All pages of committed transactions in WAL are transfered to the
 		 * main database file. Once restore is complete, the WAL file is truncated.
-		 * 
+		 *
 		 * A checkpoint only occurs when there are no ongoing transactions. To prevent WAL from growing indefinitely,
 		 * when the page count reaches the treshold, taking new snapshots is blocked until a checkpoint is performed.
-		 * 
-		 * 
+		 *
+		 *
 		 * Caching and isolation:
-		 * 
-		 * As the engine operates, pages become spread between 
+		 *
+		 * As the engine operates, pages become spread between
 		 * the WAL buffer, WAL file, database cache and the database file.
 		 * When a transaction requests a page, WAL buffer and WAL file are first searched to find the
 		 * latest version of the requested page. If the page is not found, we need to look it up in cache.
 		 * If the page is found in cache, we need to check if it's the latest availble version. Here, we use
 		 * the knowledge that no data structures are modified concurrently (single writer - multiple readers),
 		 * with the exception of allocation pages and the root. Since no other transaction can modify the page
-		 * while the current transaction is running in write mode, we can just check whether the latest commit 
-		 * id at the time of caching the page matches current transaction's latest commit id at the time of 
+		 * while the current transaction is running in write mode, we can just check whether the latest commit
+		 * id at the time of caching the page matches current transaction's latest commit id at the time of
 		 * taking the snapshot. If it does, the page can be returned. If it doesn't, then it is possibly outdated,
 		 * in which case we need to check whether the page was committed in WAL file. If it was, we take it from there,
 		 * if it wasn't, then the last place where the page can be is the main database file. Whether it's taken from
 		 * the wal or from the database file, we cache it again with a latest commit id of current transaction's snapshot.
-		 * 
+		 *
 		 * When the pages are taken from WAL buffer or cache, the copies are made in order to protect pages from
 		 * other transactions. Even though we know that there is only a single writer at a time, making copies
 		 * ensures that already cached pages will not be affected by malfunctioning transactions. A transaction can
 		 * fail or a read-only transaction can modify loaded page (this will not be detected until after the 'Save'
 		 * method is called).
-		 * 
-		 * 
+		 *
+		 *
 		 * Allocation:
-		 * 
+		 *
 		 * Even though allocations are performed within this class, for the sake of explanation,
 		 * we will call this part an allocator.
-		 * 
+		 *
 		 * Pages are a shared resource. Allocation chain together with root is a shared data structure,
-		 * which can be modified concurrently by multiple transactions. 
+		 * which can be modified concurrently by multiple transactions.
 		 * Transactions want to allocate and deallocate pages, but they still need to be isolated from
 		 * each other. We can't allow two transactions to allocate the same page or to have allocated pages
 		 * not returned to the pool of free pages if the transaction fails.
-		 * 
-		 * To achieve that, allocator is assigned a "virtual" transaction. It is called a virtual transaction, 
-		 * because it has a snapshot and can use WalBuffer's Save and Load methods, but it doesn't commit or 
+		 *
+		 * To achieve that, allocator is assigned a "virtual" transaction. It is called a virtual transaction,
+		 * because it has a snapshot and can use WalBuffer's Save and Load methods, but it doesn't commit or
 		 * rollback. This transaction only exists within WalBuffer and is used to leverage WAL functionality
-		 * (allocation pages are buffered until the buffer limit is reached and are also cached). 
-		 * 
+		 * (allocation pages are buffered until the buffer limit is reached and are also cached).
+		 *
 		 * A checkpoint of all committed transactions serves as a commit for this virtual transaction, at which
 		 * point a new snapshot is taken with the latest commit id. Allocator uses Load and Save to get and save
 		 * its pages. Since this transaction persists from checkpoint to checkpoint, allocator has a consistent view
-		 * of all allocations and deallocations. 
-		 * 
+		 * of all allocations and deallocations.
+		 *
 		 * When multiple transactions allocate or deallocate pages, the allocator coordinates them and saves
 		 * the global allocation information within its transaction. When a transaction is commited, the allocator
 		 * moves pages from its transaction into the committed transaction ('Save' is called with committed
-		 * transaction's snapshot). 
-		 * 
+		 * transaction's snapshot).
+		 *
 		 * With this approach allocated pages are never lost if a transaction is rolledback. Allocated pages
 		 * will become free pages immediately. It does mean that allocations are not fully side-effect free
 		 * though
@@ -161,7 +161,7 @@ namespace Barbados.StorageEngine.Storage.Wal
 			_currentWalOffset = Constants.WalHeaderLength;
 			_latestCommitId = new(ObjectId.Invalid.Value + 1);
 			_allocatorSnapshot = _takeSnapshot(_allocatorTransactionId);
-			_allocatorTransactionInfo = new WalTransactionInfo(_allocatorSnapshot);
+			_allocatorTransactionInfo = new WalTransactionInfo(isReadOnly: false, _allocatorSnapshot);
 
 			var rootBuffer = _readPageBufferFromDb(PageHandle.Root);
 			RootPage.ThrowDatabaseDoesNotExist(rootBuffer);
@@ -188,13 +188,13 @@ namespace Barbados.StorageEngine.Storage.Wal
 			}
 		}
 
-		public Snapshot TakeSnapshot(ObjectId transactionId)
+		public Snapshot TakeSnapshot(bool isReadOnly, ObjectId transactionId)
 		{
 			_forceCheckpointEvent.Wait();
 			lock (_sync)
 			{
 				var sp = _takeSnapshot(transactionId);
-				if (!_transactions.TryAdd(transactionId, new WalTransactionInfo(sp)))
+				if (!_transactions.TryAdd(transactionId, new WalTransactionInfo(isReadOnly, sp)))
 				{
 					throw new BarbadosInternalErrorException();
 				}
@@ -231,12 +231,16 @@ namespace Barbados.StorageEngine.Storage.Wal
 				}
 			}
 		}
-		
+
 		public void Commit(Snapshot snapshot)
 		{
 			lock (_sync)
 			{
 				var info = _getTransactionInfo(snapshot);
+				if (info.IsReadOnly)
+				{
+					return;
+				}
 
 				// Saves allocation pages and possibly the root for transaction
 				_saveAllocationChainUpdates(info);
@@ -283,7 +287,7 @@ namespace Barbados.StorageEngine.Storage.Wal
 					{
 						_checkpoint();
 					}
-				}		
+				}
 			}
 		}
 
@@ -454,7 +458,7 @@ namespace Barbados.StorageEngine.Storage.Wal
 			_walPageCount = 0;
 			_bufferedPageCount -= _allocatorTransactionInfo.PageBuffers.Count;
 			_allocatorSnapshot = _takeSnapshot(_allocatorTransactionId);
-			_allocatorTransactionInfo = new WalTransactionInfo(_allocatorSnapshot);
+			_allocatorTransactionInfo = new WalTransactionInfo(isReadOnly: false, _allocatorSnapshot);
 			_onDiskCommittedPageBuffers.Clear();
 			_forceCheckpointEvent.Set();
 		}

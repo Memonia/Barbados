@@ -49,8 +49,6 @@ namespace Barbados.StorageEngine.Transactions
 				throw new InvalidOperationException("Cannot reuse transaction builder");
 			}
 
-			_built = true;
-
 			var scopes = new List<Lock.AcquireScope>(_locks.Count);
 			foreach (var (@lock, mode) in _locks.Values)
 			{
@@ -75,9 +73,11 @@ namespace Barbados.StorageEngine.Transactions
 				}
 			}
 
-			var snapshot = _wal.TakeSnapshot(_id);
+			var snapshot = _wal.TakeSnapshot(isReadOnly: _mode == TransactionMode.Read, _id);
 			var tx = new Transaction(_id, snapshot, _mode, scopes);
 			var tscope = new TransactionScope(snapshot, _mode, _wal);
+
+			_built = true;
 
 			tx.TransactionScopes.Push(tscope);
 			OnCreated?.Invoke(tx);

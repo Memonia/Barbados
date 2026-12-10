@@ -100,7 +100,7 @@ namespace Barbados.StorageEngine.Transactions
 
 			var lscope = @lock.Acquire(lmode);
 			var txid = _incrementNextTransactionId();
-			var snapshot = _wal.TakeSnapshot(txid);
+			var snapshot = _wal.TakeSnapshot(isReadOnly: mode == TransactionMode.Read, txid);
 			tx = new Transaction(txid, snapshot, mode, [lscope]);
 			var tscope = new TransactionScope(tx.Snapshot, mode, _wal);
 

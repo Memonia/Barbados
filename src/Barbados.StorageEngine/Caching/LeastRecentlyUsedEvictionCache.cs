@@ -22,8 +22,8 @@ namespace Barbados.StorageEngine.Caching
 		private readonly Lock _sync;
 
 		// Most recently accessed value is stored at the head of the list
-		private readonly LinkedList<ValueWrapper> _evictionList;
-		private readonly ConcurrentDictionary<K, LinkedListNode<ValueWrapper>> _entries;
+		private readonly LinkedList<KV> _evictionList;
+		private readonly ConcurrentDictionary<K, LinkedListNode<KV>> _entries;
 
 		public LeastRecentlyUsedEvictionCache(int maxCount)
 		{
@@ -58,7 +58,7 @@ namespace Barbados.StorageEngine.Caching
 			{
 				lock (_sync)
 				{
-					node = _evictionList.AddFirst(new ValueWrapper(key, value));
+					node = _evictionList.AddFirst(new KV(key, value));
 					var r = _entries.TryAdd(key, node);
 					Debug.Assert(r);
 				}
@@ -73,15 +73,13 @@ namespace Barbados.StorageEngine.Caching
 		{
 			if (_entries.TryGetValue(key, out var node))
 			{
-				if (node.Value.WeakRef.TryGetTarget(out value!))
+				lock (_sync)
 				{
-					lock (_sync)
-					{
-						_refresh(node);
-					}
-
-					return true;
+					_refresh(node);
 				}
+
+				value = node!.Value.Value;
+				return true;
 			}
 
 			value = default!;
@@ -112,7 +110,7 @@ namespace Barbados.StorageEngine.Caching
 			}
 		}
 
-		private void _refresh(LinkedListNode<ValueWrapper> node)
+		private void _refresh(LinkedListNode<KV> node)
 		{
 			_evictionList.Remove(node);
 			_evictionList.AddFirst(node);

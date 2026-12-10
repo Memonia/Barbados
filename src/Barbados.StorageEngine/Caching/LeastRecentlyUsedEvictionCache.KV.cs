@@ -4,15 +4,15 @@ namespace Barbados.StorageEngine.Caching
 {
 	internal partial class LeastRecentlyUsedEvictionCache<K, V>
 	{
-		private sealed class ValueWrapper
+		private sealed class KV
 		{
 			public K Key { get; }
-			public WeakReference<V> WeakRef { get; }
+			public V Value { get; }
 
-			public ValueWrapper(K key, V value)
+			public KV(K key, V value)
 			{
 				Key = key;
-				WeakRef = new(value);
+				Value = value;
 			}
 		}
 	}
