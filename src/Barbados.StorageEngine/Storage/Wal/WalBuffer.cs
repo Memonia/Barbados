@@ -130,6 +130,7 @@ namespace Barbados.StorageEngine.Storage.Wal
 		private readonly ConcurrentDictionary<PageHandle, long> _onDiskCommittedPageBuffers;
 
 		private bool _restored;
+		private bool _checkpointPending;
 		private int _walPageCount;
 		private int _bufferedPageCount;
 		private long _currentWalOffset;
@@ -145,6 +146,8 @@ namespace Barbados.StorageEngine.Storage.Wal
 			int bufferedPageCountLimit
 		)
 		{
+			_restored = false;
+			_checkpointPending = false;
 			_db = db;
 			_wal = wal;
 			_cache = cacheFactory.GetCache<PageHandle, CachedPageInfo>();
@@ -239,6 +242,7 @@ namespace Barbados.StorageEngine.Storage.Wal
 				var info = _getTransactionInfo(snapshot);
 				if (info.IsReadOnly)
 				{
+					_complete(info);
 					return;
 				}
 
@@ -269,11 +273,7 @@ namespace Barbados.StorageEngine.Storage.Wal
 					_forceCheckpointEvent.Reset();
 				}
 
-				_transactions.TryRemove(info.Snapshot.TransactionId, out _);
-				if (_transactions.IsEmpty)
-				{
-					_checkpoint();
-				}
+				_complete(info);
 			}
 		}
 
@@ -281,12 +281,9 @@ namespace Barbados.StorageEngine.Storage.Wal
 		{
 			lock (_sync)
 			{
-				if (_transactions.TryRemove(snapshot.TransactionId, out _))
+				if (_transactions.TryGetValue(snapshot.TransactionId, out var info))
 				{
-					if (_transactions.IsEmpty)
-					{
-						_checkpoint();
-					}
+					_complete(info);
 				}
 			}
 		}
@@ -442,6 +439,22 @@ namespace Barbados.StorageEngine.Storage.Wal
 			info.PageBuffers.Clear();
 		}
 
+		private void _complete(WalTransactionInfo info)
+		{
+			_transactions.TryRemove(info.Snapshot.TransactionId, out _);
+			if (!info.IsReadOnly)
+			{
+				_checkpointPending = true;
+			}
+
+			// A read-only transaction can complete last, after a writer which couldn't checkpoint
+			// and might have reset '_forceCheckpointEvent'. In that case we checkpoint here instead
+			if (_transactions.IsEmpty && _checkpointPending)
+			{
+				_checkpoint();
+			}
+		}
+
 		private void _checkpoint()
 		{
 			Span<byte> rb = stackalloc byte[Constants.WalRecordLength];
@@ -460,6 +473,7 @@ namespace Barbados.StorageEngine.Storage.Wal
 			_allocatorSnapshot = _takeSnapshot(_allocatorTransactionId);
 			_allocatorTransactionInfo = new WalTransactionInfo(isReadOnly: false, _allocatorSnapshot);
 			_onDiskCommittedPageBuffers.Clear();
+			_checkpointPending = false;
 			_forceCheckpointEvent.Set();
 		}
 

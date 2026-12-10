@@ -14,10 +14,10 @@ namespace Barbados.StorageEngine.Tests.Integration.Utils
 	{
 		protected LockManager LockManager { get; private set; }
 		protected TransactionManager TransactionManager { get; private set; }
+		protected OperationCountingStorageWrapper Db { get; private set; }
+		protected OperationCountingStorageWrapper Wal { get; private set; }
 
 		private string _basePath;
-		private IStorageWrapper _db;
-		private IStorageWrapper _wal;
 
 		[SetUp]
 		public void Setup()
@@ -31,11 +31,11 @@ namespace Barbados.StorageEngine.Tests.Integration.Utils
 			var swf = new StorageWrapperFactory(inMemory: false);
 			StorageObjectHelpers.EnsureDatabaseCreated(dbp, walp, swf);
 
-			_db = swf.Create(dbp, @readonly: false);
-			_wal = swf.Create(walp, @readonly: false);
+			Db = new OperationCountingStorageWrapper(swf.Create(dbp, @readonly: false));
+			Wal = new OperationCountingStorageWrapper(swf.Create(walp, @readonly: false));
 
 			var cf = new CacheFactory(1024, CachingStrategy.Default);
-			var wal = new WalBuffer(_db, _wal, cf, 1024, 1024);
+			var wal = new WalBuffer(Db, Wal, cf, 1024, 1024);
 			LockManager = new LockManager();
 			TransactionManager = new TransactionManager(TimeSpan.FromSeconds(5), wal, LockManager);
 		}
@@ -43,8 +43,8 @@ namespace Barbados.StorageEngine.Tests.Integration.Utils
 		[TearDown]
 		public void Teardown()
 		{
-			_db.Dispose();
-			_wal.Dispose();
+			Db.Dispose();
+			Wal.Dispose();
 			File.Delete($"{_basePath}.tdb");
 			File.Delete($"{_basePath}.twal");
 		}
